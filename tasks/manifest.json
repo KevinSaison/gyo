@@ -1,0 +1,17 @@
+{
+  "repo": "astral-sh/uv",
+  "created_range": "2026-01-01..2026-11-30",
+  "seed": 2026,
+  "quota": {
+    "duplicate": 10,
+    "bug": 9,
+    "enhancement": 6,
+    "question": 3,
+    "documentation": 2
+  },
+  "count": 30,
+  "sha256": {
+    "inputs.jsonl": "6ec67db1a33445f12844a8a5149220a5eebbc569c575145adf9c6fea6f9d6ad3",
+    "gold.jsonl": "9fea1022a2d6d4bb125d5628266be5ebdc6b128aa74b5390559cffaf4de8d048"
+  }
+}

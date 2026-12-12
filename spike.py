@@ -111,9 +111,15 @@ def main() -> None:
     parser.add_argument("--model", default=os.getenv("MODEL", DEFAULT_MODEL))
     args = parser.parse_args()
 
-    dsn = os.getenv("SENTRY_DSN")
+    dsn = (os.getenv("SENTRY_DSN") or "").strip().strip("'\"")
     if not dsn:
         raise SystemExit("SENTRY_DSN is missing from .env")
+    if not dsn.startswith("https://") or "@" not in dsn or ".sentry.io/" not in dsn:
+        raise SystemExit(
+            "SENTRY_DSN doesn't look like a DSN. It must be the full URL, e.g.\n"
+            "  SENTRY_DSN=https://abc123...@o123456.ingest.de.sentry.io/4501234567890\n"
+            "Find it in Sentry: Settings > Projects > (your project) > Client Keys (DSN)."
+        )
 
     init_sentry(dsn, release="gyo@spike")
     print(f"model           : {args.model}")

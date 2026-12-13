@@ -53,3 +53,11 @@ and cannot add GitHub search qualifiers (":" is stripped from queries).
 - First run downloads those snapshots ("preparing code snapshot i/n"). It can take several minutes. Later runs are fast.
 - `REQUEST_LIMIT` raised from 20 to 30 (run #17674 hit the limit while still exploring).
 - `run_bench.py` refuses a shallow clone and prints the exact command to fix it.
+
+## Variants (Dec 14)
+
+- `v0`: baseline, 5 tools (search_issues, get_issue, grep_repo, read_file, list_labels), asks for `files`.
+- `v1`: v0 without the repository tools and without `files`. Question: do code tools help the score at all?
+- `v2`: v1 plus a duplicate-search method (1 to 3 keywords, at least 3 queries, compare symptom) and a hint when a search returns 0 results.
+
+Run: `python run_bench.py --variant v1 --reps 3`, then `--variant v2 --reps 3`. v1 and v2 do not need the code snapshots.

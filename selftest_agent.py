@@ -154,6 +154,7 @@ def test_agent_run(tmp: Path) -> None:
     assert rec["score"]["correct"] is True
     assert rec["tool_calls"] == {"list_labels": 1, "search_issues": 1, "get_issue": 2}, rec["tool_calls"]
     assert rec["repeated_calls"] == 1, "same get_issue twice must be counted"
+    assert rec["searches"] == [{"query": "resume downloads", "found": [16934]}], rec["searches"]
     assert rec["input_tokens"] == 300 and rec["output_tokens"] == 60 and rec["requests"] == 3
     text = str(transport.items)
     for needle in ("gyo.correct", "gyo.task", "conv_18642_selftest_1", "execute_tool", "get_issue", "gyo-bench"):
@@ -189,6 +190,59 @@ def test_limit_keeps_usage(tmp: Path) -> None:
     print("PASS  a run stopped by the request limit still reports tokens and tool calls")
 
 
+def test_variants(tmp: Path) -> None:
+    """v1 and v2 have no repository tools; v2 explains an empty search; v1 and v2 run without a code snapshot."""
+    seen: dict = {}
+
+    def probe(messages, info: AgentInfo) -> ModelResponse:
+        seen["tools"] = sorted(t.name for t in info.function_tools)
+        seen["instr"] = info.instructions or ""
+        returns = [p for m in messages for p in getattr(m, "parts", []) if p.part_kind == "tool-return"]
+        if not returns:
+            return ModelResponse(parts=[ToolCallPart("search_issues", {"query": "zzz nothing matches this"})],
+                                 usage=RequestUsage(input_tokens=10, output_tokens=2))
+        seen["return"] = returns[-1].content
+        out = {"label": "bug", "duplicate_of": None, "files": [], "reply_draft": "hi", "confidence": 0.5}
+        return ModelResponse(parts=[ToolCallPart("final_result", out)], usage=RequestUsage(input_tokens=10, output_tokens=2))
+
+    class EmptyGH(FakeGH):
+        def search_issues(self, text, before_iso, limit=8):
+            return []
+
+    task = {"number": 1, "title": "t", "body": "b" * 300, "created_at": CUTOFF}
+    gold = {"is_duplicate": False, "duplicate_of": None, "label": "bug"}
+    for variant in ("v1", "v2"):
+        seen.clear()
+        agent = g.build_agent(FunctionModel(probe, model_name="x"), variant)
+        # a directory that is not a git repo: v1/v2 must not need one
+        rec = asyncio.run(g.run_one(agent, EmptyGH(), tmp / "norepo", task, gold, variant, 1))
+        assert rec["error"] is None and rec["pred"]["label"] == "bug", rec
+        assert seen["tools"] == ["get_issue", "list_labels", "search_issues"], seen["tools"]
+        if variant == "v2":
+            assert isinstance(seen["return"], dict) and "hint" in seen["return"], seen["return"]
+            assert "1 to 3 distinctive words" in seen["instr"]
+        else:
+            assert seen["return"] == [] and "distinctive" not in seen["instr"], seen["return"]
+    v0 = g.build_agent(FunctionModel(probe, model_name="x"), "v0")
+    assert v0 is not None
+    print("PASS  variants v1 and v2: no code tools, empty-search hint only in v2")
+
+
+def test_infra_errors(tmp: Path) -> None:
+    """A GitHub failure inside a tool is counted, so a run on a broken token is never mistaken for a real result."""
+    class Broken(FakeGH):
+        def search_issues(self, text, before_iso, limit=8):
+            raise RuntimeError("GitHub 401 for /search/issues")
+
+    agent = g.build_agent(FunctionModel(scripted, model_name="x"), "v1")
+    task = {"number": 18642, "title": "t", "body": "b" * 300, "created_at": CUTOFF}
+    rec = asyncio.run(g.run_one(agent, Broken(), tmp / "norepo", task,
+                                {"is_duplicate": True, "duplicate_of": 16934, "label": None}, "v1", 1))
+    assert rec["infra_errors"] == 1, rec
+    assert "401" in rec["searches"][0]["error"], rec["searches"]
+    print("PASS  GitHub failures inside tools are counted as infra_errors")
+
+
 if __name__ == "__main__":
     test_scorer()
     with tempfile.TemporaryDirectory() as d:
@@ -196,3 +250,5 @@ if __name__ == "__main__":
         test_agent_run(Path(d))
         test_failure_is_recorded(Path(d))
         test_limit_keeps_usage(Path(d))
+        test_variants(Path(d))
+        test_infra_errors(Path(d))

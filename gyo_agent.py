@@ -54,6 +54,33 @@ Always give a label, even when the issue is a duplicate.
 You can search older issues, read them, and search and read the repository code. You cannot change anything.
 """
 
+# v1: same agent without the repository tools (the baseline spent 75% of its tool calls on code that no score reads).
+INSTRUCTIONS_V1 = """\
+You triage GitHub issues for the open-source project astral-sh/uv (a Python package manager).
+For the issue you are given, decide:
+  1. label: exactly one of bug, enhancement, question, documentation.
+  2. duplicate_of: the number of an OLDER existing issue that reports the same problem or asks for the same
+     thing, or null. Only set it if you have checked that issue with get_issue.
+  3. reply_draft: a short, polite first reply a maintainer could post.
+  4. confidence: 0 to 1.
+Leave files empty. Always give a label, even when the issue is a duplicate.
+You can search older issues and read them. You cannot change anything.
+"""
+
+# v2: v1 plus a method for finding duplicates. The v0 traces showed empty searches (every word must match on GitHub).
+INSTRUCTIONS_V2 = INSTRUCTIONS_V1 + """\
+
+How to look for a duplicate:
+  - search_issues is a keyword search where EVERY word must match. Use 1 to 3 distinctive words per query
+    (an error message fragment, a command name, a feature name). Long queries return nothing.
+  - Run at least 3 different short queries before concluding there is no duplicate.
+  - If a candidate looks close, read it with get_issue and compare the symptom or request, not just the topic.
+  - Only set duplicate_of when the older issue describes the same problem or the same request. A related
+    topic is not enough: then use null.
+"""
+
+NO_RESULT_HINT = ("0 results. Every word of the query must match. Retry with 1 to 3 shorter, more distinctive keywords.")
+
 
 class Triage(BaseModel):
     label: Literal["bug", "enhancement", "question", "documentation"]
@@ -168,7 +195,7 @@ def build_agent(model: Model, variant: str = "v0") -> Agent[Deps, Triage]:
         name=AGENT_NAME,
         deps_type=Deps,
         output_type=Triage,
-        instructions=INSTRUCTIONS_V0,
+        instructions={"v0": INSTRUCTIONS_V0, "v1": INSTRUCTIONS_V1, "v2": INSTRUCTIONS_V2}[variant],
         retries=2,
         model_settings={"temperature": 0},
     )
@@ -176,22 +203,26 @@ def build_agent(model: Model, variant: str = "v0") -> Agent[Deps, Triage]:
     @agent.tool
     def search_issues(ctx: RunContext[Deps], query: str, limit: int = 8) -> Any:
         """Search OLDER issues of the project by keywords. Returns number, title, state, labels and a short snippet."""
-        return tool_search_issues(ctx.deps, query, limit)
+        found = tool_search_issues(ctx.deps, query, limit)
+        if variant == "v2" and isinstance(found, list) and not found:
+            return {"results": [], "hint": NO_RESULT_HINT}
+        return found
 
     @agent.tool
     def get_issue(ctx: RunContext[Deps], number: int) -> dict:
         """Read one older issue (title, body, labels, state)."""
         return tool_get_issue(ctx.deps, number)
 
-    @agent.tool
-    def grep_repo(ctx: RunContext[Deps], pattern: str, path: str | None = None, max_results: int = 20) -> Any:
-        """Case-insensitive regex search over the repository files. Optional path limits the search."""
-        return tool_grep_repo(ctx.deps, pattern, path, max_results)
+    if variant == "v0":
+        @agent.tool
+        def grep_repo(ctx: RunContext[Deps], pattern: str, path: str | None = None, max_results: int = 20) -> Any:
+            """Case-insensitive regex search over the repository files. Optional path limits the search."""
+            return tool_grep_repo(ctx.deps, pattern, path, max_results)
 
-    @agent.tool
-    def read_file(ctx: RunContext[Deps], path: str, start_line: int = 1, end_line: int = 150) -> dict:
-        """Read lines of a repository file (at most 200 lines per call)."""
-        return tool_read_file(ctx.deps, path, start_line, end_line)
+        @agent.tool
+        def read_file(ctx: RunContext[Deps], path: str, start_line: int = 1, end_line: int = 150) -> dict:
+            """Read lines of a repository file (at most 200 lines per call)."""
+            return tool_read_file(ctx.deps, path, start_line, end_line)
 
     @agent.tool_plain
     def list_labels() -> dict:
@@ -211,6 +242,46 @@ def _call_signature(part: ToolCallPart) -> str:
     return part.tool_name + json.dumps(args, sort_keys=True, default=str)
 
 
+def _search_log(messages: list) -> list[dict]:
+    """Every search_issues call: the query the model wrote and how many issues came back (or the error)."""
+    queries: dict[str, str] = {}
+    log: list[dict] = []
+    for m in messages:
+        for p in getattr(m, "parts", []):
+            if isinstance(p, ToolCallPart) and p.tool_name == "search_issues":
+                args = p.args if isinstance(p.args, dict) else {}
+                if not args and isinstance(p.args, str):
+                    try:
+                        args = json.loads(p.args)
+                    except ValueError:
+                        args = {}
+                queries[p.tool_call_id] = str(args.get("query", ""))
+            elif getattr(p, "part_kind", "") == "tool-return" and p.tool_call_id in queries:
+                c = p.content
+                if isinstance(c, dict) and "results" in c:
+                    c = c["results"]
+                entry = {"query": queries[p.tool_call_id]}
+                if isinstance(c, list):
+                    entry["found"] = [i.get("number") for i in c if isinstance(i, dict)]
+                else:
+                    entry["error"] = str(c)[:120]
+                log.append(entry)
+    return log
+
+
+def _infra_errors(messages: list) -> int:
+    """Tool results that failed because GitHub failed (not because the model asked for something illegal)."""
+    n = 0
+    for m in messages:
+        for p in getattr(m, "parts", []):
+            if getattr(p, "part_kind", "") == "tool-return" and p.tool_name in ("search_issues", "get_issue"):
+                c = p.content
+                if isinstance(c, dict) and isinstance(c.get("error"), str) and (
+                        c["error"].startswith("search failed") or c["error"].startswith("could not fetch")):
+                    n += 1
+    return n
+
+
 async def run_one(agent: Agent[Deps, Triage], gh: Any, repo_dir: Path, task: dict, gold: dict,
                   variant: str, rep: int) -> dict:
     conversation_id = f"conv_{task['number']}_{variant}_{rep}"
@@ -226,7 +297,7 @@ async def run_one(agent: Agent[Deps, Triage], gh: Any, repo_dir: Path, task: dic
                                                "gyo.variant": variant, "gyo.rep": rep}) as span:
             agent_run = None
             try:
-                rev = repo_rev_before(repo_dir, task["created_at"])
+                rev = repo_rev_before(repo_dir, task["created_at"]) if variant == "v0" else ""
                 record["repo_rev"] = rev
                 deps = Deps(gh=gh, repo_dir=repo_dir, task_number=task["number"], cutoff=task["created_at"], rev=rev)
                 # agent.iter keeps usage and messages available even when the run fails midway
@@ -246,6 +317,8 @@ async def run_one(agent: Agent[Deps, Triage], gh: Any, repo_dir: Path, task: dic
                 sigs = [_call_signature(p) for p in calls]
                 record["tool_calls"] = dict(Counter(p.tool_name for p in calls))
                 record["repeated_calls"] = len(sigs) - len(set(sigs))
+                record["searches"] = _search_log(agent_run.all_messages())
+                record["infra_errors"] = _infra_errors(agent_run.all_messages())
             record["seconds"] = round(time.perf_counter() - started, 2)
             record["score"] = scorer.score(record["pred"], gold)
             span.set_attribute("gyo.correct", record["score"]["correct"])

@@ -70,6 +70,24 @@ class GitHub:
                 raise RuntimeError(f"GitHub {e.code} for {path}") from e
         raise RuntimeError(f"GitHub rate limit for {path}")
 
+    def preflight(self) -> str:
+        """Fail fast when the token is bad. Without this a 401 only shows up as 'search failed' inside the agent's tools."""
+        headers = {"Accept": "application/vnd.github+json", "User-Agent": "gyo-bench"}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        try:
+            with urllib.request.urlopen(urllib.request.Request("https://api.github.com/rate_limit", headers=headers),
+                                        timeout=30) as r:
+                data = json.load(r)
+        except urllib.error.HTTPError as e:
+            if e.code == 401:
+                raise RuntimeError("GitHub answers 401: the token is invalid or expired. Fix it with `gh auth login`, "
+                                   "and unset a stale GITHUB_TOKEN / GH_TOKEN if you have one.") from e
+            raise RuntimeError(f"GitHub preflight failed: {e.code}") from e
+        search = data["resources"]["search"]
+        who = "with a token" if self.token else "WITHOUT a token (10 searches per minute at most)"
+        return f"GitHub ok {who}; search quota {search['remaining']}/{search['limit']} per minute"
+
     # -- what the agent's tools need
     def search_issues(self, text: str, before_iso: str, limit: int = 8) -> list[dict]:
         q = f"repo:{self.repo} is:issue created:<{before_iso} {text}".strip()

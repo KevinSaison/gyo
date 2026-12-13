@@ -77,7 +77,14 @@ async def main_async(args) -> None:
     print(f"model={args.model} variant={args.variant} repo HEAD {sha[:10]} tasks={len(tasks)} reps={args.reps}")
 
     # Each task sees the code as it was just before its issue was opened. Download those snapshots first.
-    revs = sorted({gyo_agent.repo_rev_before(repo_dir, t["created_at"]) for t, _ in tasks})
+    check = getattr(gh, "preflight", None)
+    if check:
+        try:
+            print(check())
+        except RuntimeError as e:
+            raise SystemExit(f"STOP: {e}")
+    # Only v0 reads code; v1 and v2 have no repository tools, so nothing to download.
+    revs = sorted({gyo_agent.repo_rev_before(repo_dir, t["created_at"]) for t, _ in tasks}) if args.variant == "v0" else []
     for i, rev in enumerate(revs, 1):
         print(f"preparing code snapshot {i}/{len(revs)} ({rev[:10]}), slow the first time...", flush=True)
         gyo_agent.warm_up(repo_dir, rev)
@@ -97,6 +104,10 @@ async def main_async(args) -> None:
                   f" {tok:>6} tok {r['seconds']:>5}s  tools={r.get('tool_calls', {})}"
                   + (f"  ERROR {r['error']}" if r["error"] else ""))
 
+    bad = [x for x in records if x.get("infra_errors")]
+    if bad:
+        print(f"\nWARNING: {len(bad)} of {len(records)} runs had GitHub errors inside the agent's tools. "
+              "Their scores are not valid. Fix GitHub access and rerun.")
     print("\nSUMMARY")
     for k, v in scorer.summarize(records).items():
         print(f"  {k:<20} {v}")

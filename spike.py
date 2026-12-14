@@ -88,7 +88,9 @@ def openrouter_model(name: str) -> Model:
     key = os.getenv("OPENROUTER_API_KEY")
     if not key:
         raise SystemExit("OPENROUTER_API_KEY is missing from .env")
-    return OpenAIChatModel(name, provider=OpenRouterProvider(api_key=key, app_title="Gyo"))
+    import polite_http  # waits and retries on 429 instead of failing the run
+    return OpenAIChatModel(name, provider=OpenRouterProvider(api_key=key, app_title="Gyo",
+                                                             http_client=polite_http.client()))
 
 
 async def run_once(agent: Agent[None, Triage], variant: str = "spike") -> Triage:

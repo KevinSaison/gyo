@@ -319,6 +319,8 @@ async def run_one(agent: Agent[Deps, Triage], gh: Any, repo_dir: Path, task: dic
                 record["repeated_calls"] = len(sigs) - len(set(sigs))
                 record["searches"] = _search_log(agent_run.all_messages())
                 record["infra_errors"] = _infra_errors(agent_run.all_messages())
+            if record["error"] and record["error"].startswith(("ModelRateLimitError", "ModelHTTPError", "APIConnectionError")):
+                record["infra_errors"] = record.get("infra_errors", 0) + 1  # the provider failed, not the agent
             record["seconds"] = round(time.perf_counter() - started, 2)
             record["score"] = scorer.score(record["pred"], gold)
             span.set_attribute("gyo.correct", record["score"]["correct"])

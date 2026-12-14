@@ -104,6 +104,9 @@ async def main_async(args) -> None:
                   f" {tok:>6} tok {r['seconds']:>5}s  tools={r.get('tool_calls', {})}"
                   + (f"  ERROR {r['error']}" if r["error"] else ""))
 
+    import polite_http
+    if polite_http.stats["retries"]:
+        print(f"\nnote: {polite_http.stats['retries']} model requests were retried after a rate-limit answer")
     bad = [x for x in records if x.get("infra_errors")]
     if bad:
         print(f"\nWARNING: {len(bad)} of {len(records)} runs had GitHub errors inside the agent's tools. "

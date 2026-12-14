@@ -243,6 +243,36 @@ def test_infra_errors(tmp: Path) -> None:
     print("PASS  GitHub failures inside tools are counted as infra_errors")
 
 
+def test_polite_transport() -> None:
+    """A 429 is waited out and retried; other answers pass through; a permanent 429 is returned after the last try."""
+    import polite_http
+    httpx = polite_http.httpx
+
+    calls = {"n": 0}
+
+    def flaky(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(429 if calls["n"] < 3 else 200, json={"ok": calls["n"]})
+
+    slept: list[float] = []
+
+    async def fake_sleep(s: float) -> None:
+        slept.append(s)
+
+    async def go(handler, **kw):
+        tr = polite_http.PoliteTransport(httpx.MockTransport(handler), sleep=fake_sleep, min_interval=0, **kw)
+        async with httpx.AsyncClient(transport=tr) as c:
+            return await c.post("https://example.test/v1/chat", json={})
+
+    polite_http.stats["retries"] = 0
+    assert asyncio.run(go(flaky)).status_code == 200 and calls["n"] == 3 and polite_http.stats["retries"] == 2
+    assert slept and all(s >= 5 for s in slept), slept
+    always = asyncio.run(go(lambda r: httpx.Response(429), max_attempts=3))
+    assert always.status_code == 429
+    assert asyncio.run(go(lambda r: httpx.Response(400))).status_code == 400
+    print("PASS  rate-limited model calls are waited out and retried")
+
+
 if __name__ == "__main__":
     test_scorer()
     with tempfile.TemporaryDirectory() as d:
@@ -252,3 +282,4 @@ if __name__ == "__main__":
         test_limit_keeps_usage(Path(d))
         test_variants(Path(d))
         test_infra_errors(Path(d))
+    test_polite_transport()

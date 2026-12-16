@@ -19,8 +19,7 @@ model calls, tool calls, token usage and one conversation per run.
 Built for the DEV Sentry Agent Tracing Challenge (`#sentrychallenge`).
 
 <!-- TODO before publishing: replace the two placeholders below -->
-- Demo video: _[link to add]_
-- DEV post: _[link to add]_
+- DEV post: https://dev.to/kevinsaison/my-ai-agent-burned-8x-the-tokens-to-be-less-right-sentry-snitched-35j9
 
 > The name comes from *Hunter x Hunter*: **Gyo** is the technique that lets you see what is hidden.
 > That is what Sentry traces did for this agent.
